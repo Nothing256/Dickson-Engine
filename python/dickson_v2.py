@@ -17,7 +17,7 @@ import os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from poly_arith import (
     poly_add, poly_sub, poly_mul, poly_scalar_mul,
-    poly_divmod, poly_mod, poly_mod_inverse, poly_mod_pow,
+    poly_divmod, poly_mod, poly_ext_gcd, poly_mod_inverse, poly_mod_pow,
     poly_trim, poly_degree, int_mod_inverse,
     format_poly, format_factorization,
 )
@@ -81,8 +81,19 @@ PRECOMPUTED_SEEDS = {
 }
 
 
-def get_precomputed_seed(p, m):
-    """Look up precomputed seed polynomial for (p, m)."""
+def get_precomputed_seed(p, m, n_val=None):
+    """
+    Look up precomputed seed polynomial for (p, m).
+
+    Precomputed entries are primitive seeds for the canonical families
+    n = p + 1 (m = 2) and n = p^2 + p + 1 (m = 3). When n_val is given,
+    return None unless n_val matches that canonical family.
+    """
+    if n_val is not None:
+        if m == 2 and n_val != p + 1:
+            return None
+        if m == 3 and n_val != p * p + p + 1:
+            return None
     return PRECOMPUTED_SEEDS.get((p, m))
 
 
@@ -208,19 +219,100 @@ def dickson_v2_multidimensional_dispatch(p, e, m, G_lifted, total_target_traces)
     return T
 
 
-def dickson_v2_reconstruct_factors(p, e, m, T, n_val):
+def _solve_linear_system_mod_pe(matrix, p, mod):
     """
-    Reconstruct all irreducible factors of X^n - 1 over Z_{p^e}
-    from the trace array T using MED coset partitioning + Newton-Girard.
+    Solve an m x m_s linear system M * c = b over Z_{p^e} given as an
+    augmented matrix of shape m x (m_s + 1), assuming the m_s columns of M
+    are linearly independent modulo p.
+
+    Returns the solution list [c_0, ..., c_{m_s - 1}] modulo mod.
+    """
+    rows = len(matrix)
+    m_s = len(matrix[0]) - 1
+    A = [[val % mod for val in row] for row in matrix]
+
+    for col in range(m_s):
+        pivot = None
+        for r in range(col, rows):
+            if A[r][col] % p != 0:
+                pivot = r
+                break
+        if pivot is None:
+            raise ValueError(
+                f"Singular linear system modulo p={p} at column {col} "
+                f"(seed polynomial may not be primitive/irreducible)"
+            )
+        if pivot != col:
+            A[col], A[pivot] = A[pivot], A[col]
+
+        piv_inv = pow(A[col][col], -1, mod)
+        piv_row = A[col]
+        for j in range(col, m_s + 1):
+            piv_row[j] = (piv_row[j] * piv_inv) % mod
+
+        for r in range(rows):
+            if r == col:
+                continue
+            factor = A[r][col]
+            if factor == 0:
+                continue
+            row_r = A[r]
+            for j in range(col, m_s + 1):
+                row_r[j] = (row_r[j] - factor * piv_row[j]) % mod
+
+    for r in range(m_s, rows):
+        if A[r][m_s] % mod != 0:
+            raise ValueError("Inconsistent linear system over Z_{p^e} in fallback track")
+
+    return [A[col][m_s] % mod for col in range(m_s)]
+
+
+def _reconstruct_coset_fallback(coset_rep, m_coset, m, G_lifted, p, final_mod):
+    """
+    Fallback track: recover the minimal polynomial of beta = X^{coset_rep}
+    in the quotient ring Z_{p^e}[X] / <G_lifted(X)> via unit-pivot Gaussian
+    elimination over Z_{p^e}.
+
+    Used unconditionally whenever p <= m_coset or p | (m // m_coset).
+    """
+    beta = poly_mod_pow([0, 1], coset_rep, G_lifted, final_mod)
+
+    # Powers: 1, beta, beta^2, ..., beta^{m_coset} mod G_lifted
+    powers = [[1]]
+    for _ in range(1, m_coset + 1):
+        nxt = poly_mod(poly_mul(powers[-1], beta, final_mod), G_lifted, final_mod)
+        powers.append(nxt)
+
+    # Augmented matrix M * c = -beta^{m_coset} mod final_mod (size m x (m_coset + 1))
+    matrix = [[0] * (m_coset + 1) for _ in range(m)]
+    for c in range(m_coset):
+        pc = powers[c]
+        for r in range(min(m, len(pc))):
+            matrix[r][c] = pc[r] % final_mod
+    top = powers[m_coset]
+    for r in range(min(m, len(top))):
+        matrix[r][m_coset] = (-top[r]) % final_mod
+
+    sol = _solve_linear_system_mod_pe(matrix, p, final_mod)
+    return sol + [1]
+
+
+def dickson_v2_reconstruct_factors(p, e, m, T, n_val, G_lifted=None):
+    """
+    Reconstruct all irreducible factors of X^n - 1 over Z_{p^e} from the
+    global trace array T via dual-track sub-coset dispatch.
 
     Algorithm:
-      1. Partition Z_n* into p-cyclotomic cosets
-      2. For each coset {i, ip, ip², ...} of size m_coset:
-         a. Extract MED-scaled traces from T
-         b. Apply Newton-Girard to recover elementary symmetric polynomials
-         c. Build the irreducible factor polynomial
+      1. Partition Z_n into p-cyclotomic cosets.
+      2. For each nonzero coset {i, ip, ip^2, ...} of size m_coset:
+         - Primary track (p > m_coset and p does not divide m // m_coset):
+           scale traces by (m // m_coset)^{-1} mod p^e and invert via
+           Newton-Girard identities.
+         - Fallback track (p <= m_coset or p divides m // m_coset):
+           recover the minimal polynomial of X^i mod G_lifted(X) over Z_{p^e}
+           via unit-pivot Gaussian elimination.
 
-    Returns list of factor polynomials as coefficient lists.
+    Returns list of monic factor polynomials as coefficient lists.
     """
     final_mod = p ** e
     factors = []
@@ -243,53 +335,48 @@ def dickson_v2_reconstruct_factors(p, e, m, T, n_val):
             curr = (curr * p) % n_val
             m_coset += 1
 
-        # MED trace extraction with scaling
+        # Dual-track sub-coset trace dispatch:
+        # Primary track requires BOTH p > m_coset AND p \nmid (m // m_coset).
         scale = m // m_coset
-        scale_inv = int_mod_inverse(scale, final_mod)
-        if scale_inv is None:
-            # Degenerate coset (p | scale), use raw factor
-            factors.append([1] + [0] * (m_coset - 1) + [1])
-            continue
+        if p > m_coset and scale % p != 0:
+            scale_inv = pow(scale, -1, final_mod)
 
-        med_traces = [0] * (m_coset + 1)
-        for k in range(1, m_coset + 1):
-            idx = (i * k) % n_val
-            raw_trace = (m % final_mod) if idx == 0 else T[idx]
-            med_traces[k] = (raw_trace * scale_inv) % final_mod
+            med_traces = [0] * (m_coset + 1)
+            for k in range(1, m_coset + 1):
+                idx = (i * k) % n_val
+                raw_trace = (m % final_mod) if idx == 0 else T[idx]
+                med_traces[k] = (raw_trace * scale_inv) % final_mod
 
-        # Newton-Girard: traces → elementary symmetric polynomials
-        e_sym = [0] * (m_coset + 1)
-        e_sym[0] = 1
+            # Newton-Girard: traces -> elementary symmetric polynomials
+            e_sym = [0] * (m_coset + 1)
+            e_sym[0] = 1
+            for k in range(1, m_coset + 1):
+                sum_val = 0
+                for j in range(1, k + 1):
+                    term = (e_sym[k - j] * med_traces[j]) % final_mod
+                    if (j - 1) % 2 != 0:
+                        term = (-term) % final_mod
+                    sum_val = (sum_val + term) % final_mod
+                k_inv = pow(k, -1, final_mod)
+                e_sym[k] = (sum_val * k_inv) % final_mod
 
-        reconstruct_ok = True
-        for k in range(1, m_coset + 1):
-            sum_val = 0
-            for j in range(1, k + 1):
-                term = (e_sym[k - j] * med_traces[j]) % final_mod
-                # sign pattern: j=1 → +, j=2 → -, j=3 → +, ...
-                if (j - 1) % 2 != 0:
-                    term = (-term) % final_mod
-                sum_val = (sum_val + term) % final_mod
+            # f(x) = x^{m_coset} + sum_{k=1}^{m_coset} (-1)^k * e_sym[k] * x^{m_coset - k}
+            factor_coeffs = [0] * (m_coset + 1)
+            factor_coeffs[m_coset] = 1
+            for k in range(1, m_coset + 1):
+                sign = -1 if (k % 2 != 0) else 1
+                factor_coeffs[m_coset - k] = (sign * e_sym[k]) % final_mod
 
-            k_inv = int_mod_inverse(k, final_mod)
-            if k_inv is None:
-                reconstruct_ok = False
-                break
-            e_sym[k] = (sum_val * k_inv) % final_mod
-
-        if not reconstruct_ok:
-            factors.append([1] + [0] * (m_coset - 1) + [1])
-            continue
-
-        # Build factor polynomial from e_sym
-        # f(x) = x^{m_coset} + Σ_{k=1}^{m_coset} (-1)^k · e_sym[k] · x^{m_coset-k}
-        factor_coeffs = [0] * (m_coset + 1)
-        factor_coeffs[m_coset] = 1  # monic: x^{m_coset}
-        for k in range(1, m_coset + 1):
-            sign = -1 if (k % 2 != 0) else 1
-            factor_coeffs[m_coset - k] = (sign * e_sym[k]) % final_mod
-
-        factors.append(factor_coeffs)
+            factors.append(factor_coeffs)
+        else:
+            if G_lifted is None:
+                raise ValueError(
+                    f"G_lifted is required for fallback reconstruction "
+                    f"(p={p}, m={m}, m_coset={m_coset}, scale={scale})"
+                )
+            factors.append(
+                _reconstruct_coset_fallback(i, m_coset, m, G_lifted, p, final_mod)
+            )
 
     return factors
 
@@ -314,8 +401,8 @@ def dickson_v2_full_pipeline(p, e, G_base, n_val):
     # Stage 2: Trace Generation
     T = dickson_v2_multidimensional_dispatch(p, e, m, G_lifted, n_val)
 
-    # Stage 3: Factor Reconstruction
-    factors = dickson_v2_reconstruct_factors(p, e, m, T, n_val)
+    # Stage 3: Factor Reconstruction (dual-track)
+    factors = dickson_v2_reconstruct_factors(p, e, m, T, n_val, G_lifted=G_lifted)
 
     elapsed = time.time() - start
     return elapsed, factors
@@ -329,6 +416,9 @@ def dickson_v2_find_primitive_seed(p, n_val):
     Computes m = ord_n(p) internally.
     Uses random search with integrity checks (O(log n) verification).
     """
+    if n_val == 1:
+        return [(-1) % p, 1]
+
     m = 1
     curr = p % n_val
     while curr != 1 and m <= n_val:
@@ -367,12 +457,17 @@ def dickson_v2_find_primitive_seed(p, n_val):
         if not (poly_degree(res_n) == 0 and res_n[0] == 1):
             continue
 
-        # Short-cycle defense: X^{n/q} ≠ 1 for all prime factors q of n
+        # Short-cycle & irreducibility defense:
+        # gcd(X^{n/q} - 1 mod G, G) == 1 for all prime factors q of n guarantees
+        # every root of G has exact order n, so deg(G) = ord_n(p) forces G irreducible.
         is_primitive = True
         for q in factors:
             sub_order = n_val // q
             res_sub = poly_mod_pow(X, sub_order, G, p)
-            if poly_degree(res_sub) == 0 and res_sub[0] == 1:
+            res_sub[0] = (res_sub[0] - 1) % p
+            res_sub = poly_trim(res_sub)
+            g_poly, _, _ = poly_ext_gcd(res_sub, G, p)
+            if poly_degree(poly_trim(g_poly)) > 0:
                 is_primitive = False
                 break
 
@@ -398,8 +493,8 @@ if __name__ == "__main__":
         curr = (curr * (p % n)) % n
         m += 1
 
-    # Get seed
-    seed = get_precomputed_seed(p, m)
+    # Get seed (verify n matches precomputed canonical family)
+    seed = get_precomputed_seed(p, m, n_val=n)
     if seed is None:
         print(f"No precomputed seed for p={p}, m={m}. Auto-searching...")
         seed = dickson_v2_find_primitive_seed(p, n)

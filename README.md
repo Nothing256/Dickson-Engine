@@ -13,26 +13,26 @@
 
 ## 📚 Academic Lineage & Versions
 
-The Dickson Engine is built to scale homomorphic and post-quantum cryptographic primitives, evolving from the initial 1-dimensional recurrence equations to a complete multi-dimensional tensor-free algebraic framework.
+The Dickson Engine is built to accelerate cyclotomic factorization over $\mathbb{Z}_{p^e}$ for algebraic coding theory (cyclic codes over $\mathbb{Z}_{p^e}$) and homomorphic encryption (plaintext slot packing), evolving from the initial 1-dimensional recurrence equations to a complete multi-dimensional tensor-free algebraic framework.
 
 | Version | Key Innovation | Repository Branch/Tag |
 |---------|----------------|------------------------|
 | **V1.0** (ISIT 2026) | Introduced structural 1D approach via Dickson Polynomials for the $n=p+1$ singularity. | `[tag: v1.0-isit]` |
-| **V2.0** ([arXiv:2606.20633](https://arxiv.org/abs/2606.20633), Under Review) | General Multi-dimensional Recurrences, MED Partitions, Cofactor-Free Hensel Lift, and $O(m^3 \log p)$ Auto-Seeding. Grand total: $O(n + m^3 \log p + e \cdot m^2)$. | `[branch: main]` |
+| **V2.0** ([arXiv:2606.20633](https://arxiv.org/abs/2606.20633), Under Review) | General Multi-dimensional Recurrences, Sub-Coset Trace Dispatch, Cofactor-Free Hensel Lift, and $O(m^3 \log p)$ Auto-Seeding. Total: $O(m^3 \log p + e \cdot m^2 \log n + n \cdot m)$ for $p > m$ (and $O(m^3 \log p + e \cdot m^2 \log n + n \cdot m^2)$ for $p \le m$). | `[branch: main]` |
 | **V3.0** (Under Review) | **The Ramified Regime solved.** Cyclotomic Substitution Theorem enables complete factorization of $X^n-1$ over $\mathbb{Z}_{p^e}$ for *all* $n$, including $p \mid n$. No Newton polygons, no Montes algorithm. | `[branch: v3-ramified]` |
 
 > **Note:** The `main` branch tracks the **V2** engine (unramified case: $\gcd(n,p)=1$). For the **V3** engine that handles the ramified case ($p \mid n$), please checkout the `v3-ramified` branch!
 
 ## ✨ Features
 
-- **Grand Total Algebraic Complexity**: $O(n + m^3 \log p + e \cdot m^2)$ for the complete factorization of $X^n-1$ over $\mathbb{Z}_{p^e}$, where $n$ is the cyclotomic order, $m$ is the coset dimension, $p$ is the prime, and $e$ is the precision depth.
-- **Cofactor-Free Hensel Lifting**: Lifts a single irreducible seed polynomial from $\mathbb{F}_p$ to $\mathbb{Z}_{p^e}$ using a cached polynomial inverse $C(X) = [H(X)]^{-1} \bmod G_1(X)$ computed once over $\mathbb{F}_p$, achieving $O(m^2)$ cost per precision layer—completely bypassing multivariable Jacobian matrix inversions and cofactor updates.
+- **Algebraic Complexity Theorem**: $O(m^3 \log p + e \cdot m^2 \log n + n \cdot m)$ ring operations in the primary regime ($p > m$), and $O(m^3 \log p + e \cdot m^2 \log n + n \cdot m^2)$ in the small-characteristic regime ($p \le m$), where $n$ is the cyclotomic order, $m = \operatorname{ord}_n(p)$ is the maximum coset dimension, $p$ is the prime, and $e$ is the precision depth.
+- **Cofactor-Free Hensel Lifting**: Lifts a single irreducible seed polynomial from $\mathbb{F}_p$ to $\mathbb{Z}_{p^e}$ using a cached polynomial inverse $C(X) = [H(X)]^{-1} \bmod G_1(X)$ computed once over $\mathbb{F}_p$ (equivalently $n^{-1} X G_1'(X) \bmod G_1(X)$), achieving $O(m^2 \log n)$ ring operations per precision layer—completely bypassing multivariable Jacobian matrix inversions and global cofactor updates.
 - **Trace Extraction (Power Sums)**: Reduces complex multi-dimensional roots to a pure 1-dimensional integer trace sequence using Newton-Girard identities and the Dickson LFSR recurrence.
-- **MED Coset Partitioning**: Extracts all irreducible factors by mathematically scaling and partitioning a single base trace sequence, with degenerate coset handling for mixed-degree decompositions.
-- **$O(m^3 \log p)$ Auto-Seeding**: Finds a primitive irreducible seed via randomized primitivity testing in $\mathbb{F}_{p^m}$, where each test requires $O(m \log p)$ multiplications at $O(m^2)$ cost each.
-- **Dual-Track Coefficient Reconstruction**: 
-  - **Primary Track (Newton-Girard)**: $O(m)$ per factor for standard fields where $p > m$.
-  - **Fallback Track (Quotient-Ring Gaussian Elimination)**: $O(m^2 \cdot m)$ per factor for small characteristic ($p \le m$), ensuring unconditional correctness without zero-divisor failures.
+- **MED Cosets & Sub-Coset Trace Dispatch**: Partitions $\mathbb{Z}_n$ into $p$-cyclotomic cosets (compatible with MED structure) and recovers sub-coset traces from the single lifted seed's trace array via multiplicity scaling $(m/m_s)^{-1} \bmod p^e$ whenever $p \nmid (m/m_s)$.
+- **$O(m^3 \log p)$ Auto-Seeding**: Finds a primitive irreducible seed via randomized primitivity testing in $\mathbb{F}_{p^m}$ with $\gcd(X^{n/q}-1, G) = 1$ checks across prime divisors $q \mid n$.
+- **Dual-Track Coefficient Reconstruction**:
+  - **Primary Track (Newton-Girard)**: $O(m_s^2)$ per factor of degree $m_s$ whenever $p > m_s$ and $p \nmid (m/m_s)$ (automatically satisfied for all cosets when $p > m$).
+  - **Fallback Track (Quotient-Ring Gaussian Elimination)**: $O(m_s^2 \cdot m)$ per factor via unit-pivot elimination over $\mathbb{Z}_{p^e}$ whenever $p \le m_s$ or $p \mid (m/m_s)$, ensuring unconditional correctness without zero-divisor failures (implemented in both the C99 and Python engines).
 - **Pure C99 Engine (Base Field / Small Rings)**: Ultra-lightweight and highly optimized. No external math libraries required. However, native C99 lacks arbitrary-precision arithmetic, limiting its capacity for extremely large precision depths ($e \gg 1$).
 - **Pure Python Engine (Large Rings / Bignum)**: A full implementation of the V1 and V2 engines in Python. Leveraging Python's native bignum support, this engine effortlessly handles cryptographically large rings (e.g., $e=1000$). Remarkably, the pure Python V2 engine outperforms industrial-grade C-backed libraries like SageMath and SymPy by orders of magnitude (445× over SageMath at $p=199$).
 
@@ -189,7 +189,10 @@ If you find the Dickson Engine useful in your research, we would greatly appreci
   author    = {Yongchao Wang and Yang Ding and Jiansheng Yang and Zhiqiu Huang},
   title     = {Explicit Factorization of $x^{p+1}-1$ over $\mathbb{Z}_{p^e}$: A Structural Approach via Dickson Polynomials},
   booktitle = {Proceedings of the 2026 IEEE International Symposium on Information Theory (ISIT)},
-  year      = {2026}
+  pages     = {1--6},
+  address   = {Guangzhou, China},
+  year      = {2026},
+  doi       = {10.1109/ISIT62367.2026.11653781}
 }
 ```
 

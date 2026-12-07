@@ -462,18 +462,26 @@ Poly* dickson_v2_find_primitive_seed(DicksonEngineV2 *engine, poly_int n_val) {
             continue; // Not a factor of X^n - 1
         }
 
-        // 3. Short-Cycle Defense (Collision Check): X^{n/q} != 1 mod G(X)
+        // 3. Short-Cycle & Irreducibility Defense: gcd(X^{n/q} - 1 mod G, G) == 1
+        // Guarantees every root of G has exact multiplicative order n, so
+        // deg(G) = ord_n(p) forces G to be irreducible even for composite n.
         int is_primitive = 1;
         for (int i = 0; i < num_factors; i++) {
             poly_int sub_order = n_val / factors[i];
             Poly *res_sub = poly_mod_pow(X, sub_order, G, engine->p);
-            
-            if (res_sub->degree == 0 && res_sub->coeffs[0] == 1) {
-                is_primitive = 0; // Short cycle detected!
-                poly_free(res_sub);
+            res_sub->coeffs[0] = mod_pos(res_sub->coeffs[0] - 1, engine->p);
+            while (res_sub->degree > 0 && res_sub->coeffs[res_sub->degree] == 0) {
+                res_sub->degree--;
+            }
+            Poly *g_gcd = poly_ext_gcd(G, res_sub, NULL, NULL, engine->p);
+            int bad = (g_gcd->degree > 0);
+            poly_free(g_gcd);
+            poly_free(res_sub);
+
+            if (bad) {
+                is_primitive = 0; // Short cycle or reducible composite factor detected!
                 break;
             }
-            poly_free(res_sub);
         }
 
         if (is_primitive) {
