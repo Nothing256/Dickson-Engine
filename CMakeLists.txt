@@ -32,7 +32,7 @@ find_library(GMP_LIB NAMES gmp)
 if(NTL_INCLUDE_DIR AND NTL_LIB)
     message(STATUS "Found NTL: ${NTL_LIB}")
     
-    add_executable(ntl_bench benchmark/ntl_bench.cpp)
+    add_executable(ntl_bench benchmark/archive/ntl_bench.cpp)
     
     # 依然保留 SYSTEM，这是一个好习惯，压制第三方库的警告
     target_include_directories(ntl_bench SYSTEM PRIVATE ${NTL_INCLUDE_DIR})
@@ -50,11 +50,11 @@ else()
 endif()
 
 # --- [NEW] 4. Dickson Benchmark ---
-add_executable(dickson_bench benchmark/dickson_bench.c)
+add_executable(dickson_bench benchmark/archive/dickson_bench.c)
 target_link_libraries(dickson_bench dickson_core)
 
 # --- [NEW] 5. Oxygen Tank Generator ---
-add_executable(oxy_tank benchmark/oxygen_tank_generator.c)
+add_executable(oxy_tank benchmark/archive/oxygen_tank_generator.c)
 target_link_libraries(oxy_tank dickson_core)
 
 # --- [NEW] 6. Dickson V3 — Universal Cyclotomic Factorizer (Ramified Regime) ---
