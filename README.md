@@ -128,7 +128,7 @@ The precomputed seed table ships with coverage for a selected set of primes ($p 
 # 1. Build the Oxygen Tank Generator
 cd build && make oxy_tank
 
-# 2. Edit the max_p parameter in benchmark/oxygen_tank_generator.c
+# 2. Edit the max_p parameter in benchmark/archive/oxygen_tank_generator.c
 #    (line 29: poly_int max_p = 200; -> your desired upper bound)
 
 # 3. Run the generator to regenerate primes_seeds.c

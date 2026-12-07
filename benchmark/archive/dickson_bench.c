@@ -1,6 +1,6 @@
-#include "../core/include/dickson.h"
-#include "../core/include/poly_alg.h"
-#include "../core/include/primes_seeds.h"
+#include "dickson.h"
+#include "poly_alg.h"
+#include "primes_seeds.h"
 #include <sys/time.h>
 #include <stdlib.h>
 #include <stdio.h>
