@@ -66,7 +66,7 @@ def dickson_v3_full_pipeline(p, e, n):
             curr = (curr * (p % m)) % m
             m_order += 1
 
-        seed = get_precomputed_seed(p, m_order)
+        seed = get_precomputed_seed(p, m_order, n_val=m)
         if seed is None:
             seed = dickson_v2_find_primitive_seed(p, m)
 
@@ -77,27 +77,31 @@ def dickson_v3_full_pipeline(p, e, n):
         elapsed = time.time() - start_time
         return elapsed, unramified_factors
 
-    # 3. Cyclotomic Substitution Shortcut for Ramified Factors
+    # 3. Ramified Extension: separate e = 1 (F_p) from e >= 2 (Z_{p^e})
     all_factors = []
-    
-    for G in unramified_factors:
-        # G is a factor of X^m - 1
-        all_factors.append(G)
-        
-        # Iteratively generate H_i^(j)(X) = G_i(X^{p^j}) / G_i(X^{p^{j-1}})
-        for j in range(1, k + 1):
-            G_top = poly_substitute_power(G, p ** j)
-            G_bot = poly_substitute_power(G, p ** (j - 1))
-            
-            # Exact polynomial division over Z_{p^e}
-            # Since G is monic, G_bot is also monic, so leading coeff is 1 (invertible)
-            H, remainder = poly_divmod(G_top, G_bot, mod)
-            
-            # Verify exact division
+
+    if e == 1:
+        # Over F_p, X^{p^k m} - 1 = prod_i G_i(X)^{p^k}; each G_i is irreducible
+        # with multiplicity p^k (whereas H_i^(j) = G_i^{p^{j-1}(p-1)} is reducible).
+        mult = p ** k
+        for G in unramified_factors:
+            for _ in range(mult):
+                all_factors.append(list(G))
+    else:
+        for G in unramified_factors:
+            # G is an irreducible factor of X^m - 1 over Z_{p^e}
+            all_factors.append(G)
+
+            # Single-layer division H_i^(1)(X) = G_i(X^p) / G_i(X) (monic exact division)
+            G_xp = poly_substitute_power(G, p)
+            H1, remainder = poly_divmod(G_xp, G, mod)
             if poly_degree(remainder) > 0 or remainder[0] != 0:
                 raise RuntimeError("V3 Substitution Division failed to be exact!")
-                
-            all_factors.append(H)
+            all_factors.append(H1)
+
+            # Higher layers via pure substitution: H_i^(j)(X) = H_i^(1)(X^{p^{j-1}})
+            for j in range(2, k + 1):
+                all_factors.append(poly_substitute_power(H1, p ** (j - 1)))
 
     elapsed = time.time() - start_time
     return elapsed, all_factors

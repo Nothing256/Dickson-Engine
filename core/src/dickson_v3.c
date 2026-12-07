@@ -83,7 +83,7 @@ FactorList* factor_list_create(int initial_capacity) {
     return list;
 }
 
-void factor_list_add(FactorList *list, Poly *poly, int coset_size, int ramification) {
+void factor_list_add_mult(FactorList *list, Poly *poly, int coset_size, int ramification, poly_int multiplicity) {
     if (list->count >= list->capacity) {
         list->capacity *= 2;
         list->factors = (Factor*)realloc(list->factors, list->capacity * sizeof(Factor));
@@ -91,7 +91,12 @@ void factor_list_add(FactorList *list, Poly *poly, int coset_size, int ramificat
     list->factors[list->count].poly = poly_copy(poly);
     list->factors[list->count].coset_size = coset_size;
     list->factors[list->count].ramification = ramification;
+    list->factors[list->count].multiplicity = multiplicity;
     list->count++;
+}
+
+void factor_list_add(FactorList *list, Poly *poly, int coset_size, int ramification) {
+    factor_list_add_mult(list, poly, coset_size, ramification, 1);
 }
 
 void factor_list_free(FactorList *list) {
@@ -114,6 +119,9 @@ void factor_list_print(FactorList *list, poly_int mod) {
             printf("[ram=%d] ", f->ramification);
         }
         poly_print(f->poly);
+        if (f->multiplicity > 1) {
+            printf(" ^ %lld", f->multiplicity);
+        }
         printf("\n");
     }
     printf("========================================================\n");
@@ -140,6 +148,16 @@ static FactorList* v3_factor_unramified(DicksonEngineV3 *v3, poly_int m) {
     poly_int p = v3->p;
     int e = v3->e;
     poly_int final_mod = v3->final_mod;
+
+    if (m == 1) {
+        FactorList *result = factor_list_create(1);
+        Poly *linear_x_minus_1 = poly_create(1);
+        linear_x_minus_1->coeffs[1] = 1;
+        linear_x_minus_1->coeffs[0] = mod_pos(-1, final_mod);
+        factor_list_add(result, linear_x_minus_1, 1, 0);
+        poly_free(linear_x_minus_1);
+        return result;
+    }
 
     // Determine coset dimension for the seed
     int coset_dim = 1;
@@ -196,10 +214,11 @@ static FactorList* v3_factor_unramified(DicksonEngineV3 *v3, poly_int m) {
             m_coset++;
         }
 
-        // Check if we should use Newton-Girard or fallback
-        if (p > m_coset) {
+        // Dual-track dispatch: primary Newton-Girard track requires BOTH
+        // p > m_coset AND p \nmid (coset_dim / m_coset); otherwise use fallback.
+        poly_int scale = coset_dim / m_coset;
+        if (p > m_coset && (scale % p) != 0) {
             // Newton-Girard track
-            poly_int scale = coset_dim / m_coset;
             poly_int scale_inv = mod_inverse(scale, final_mod);
             if (scale_inv == 0) continue;
 
@@ -301,12 +320,27 @@ static FactorList* v3_factor_unramified(DicksonEngineV3 *v3, poly_int m) {
 //  V3 CORE: The Ramified Extension via Cyclotomic Substitution
 // ============================================================
 
-// For each unramified factor G_i(X), generate the ramified layer factor:
-//   H_i^{(j)}(X) = G_i(X^{p^j}) / G_i(X^{p^{j-1}})
-// These are proven irreducible by local class field theory.
+// For each unramified factor G_i(X) of X^m - 1:
+//   - If e == 1 (over F_p): X^{p^k m} - 1 = prod_i G_i(X)^{p^k}, so each G_i
+//     is irreducible with multiplicity p^k (H_i^{(j)} collapses to G_i^{p^{j-1}(p-1)}).
+//   - If e >= 2 (over Z_{p^e}): compute H_i^{(1)}(X) = G_i(X^p) / G_i(X) once
+//     and obtain higher layers via pure substitution H_i^{(j)}(X) = H_i^{(1)}(X^{p^{j-1}}),
+//     each strictly irreducible in Z_{p^e}[X].
 static FactorList* v3_extend_ramified(DicksonEngineV3 *v3, FactorList *unramified, int k) {
     poly_int p = v3->p;
     poly_int final_mod = v3->final_mod;
+
+    if (v3->e == 1) {
+        poly_int pk = 1;
+        for (int t = 0; t < k; t++) pk *= p;
+        FactorList *result = factor_list_create(unramified->count);
+        for (int i = 0; i < unramified->count; i++) {
+            factor_list_add_mult(result, unramified->factors[i].poly,
+                                 unramified->factors[i].coset_size, 0, pk);
+        }
+        printf("[V3] Base field e = 1: each unramified factor carries multiplicity p^%d = %lld.\n", k, pk);
+        return result;
+    }
 
     FactorList *result = factor_list_create(unramified->count * (k + 1));
 
@@ -316,50 +350,42 @@ static FactorList* v3_extend_ramified(DicksonEngineV3 *v3, FactorList *unramifie
                         unramified->factors[i].coset_size, 0);
     }
 
-    printf("[V3] Extending to ramified layers (k = %d)...\n", k);
+    printf("[V3] Extending to ramified layers (k = %d, single-layer substitution)...\n", k);
 
-    // For each ramification depth j = 1, ..., k
-    for (int j = 1; j <= k; j++) {
-        printf("[V3]   Ramification layer j = %d:\n", j);
+    for (int i = 0; i < unramified->count; i++) {
+        Poly *G_i = unramified->factors[i].poly;
 
-        for (int i = 0; i < unramified->count; i++) {
-            Poly *G_i = unramified->factors[i].poly;
+        // First ramified layer: H_i^{(1)}(X) = G_i(X^p) / G_i(X)
+        Poly *G_xp = poly_compose_xp(G_i, p);
+        for (int c = 0; c <= G_xp->degree; c++)
+            G_xp->coeffs[c] = mod_pos(G_xp->coeffs[c], final_mod);
 
-            // Compute G_i(X^{p^j})
-            poly_int p_j = 1;
-            for (int t = 0; t < j; t++) p_j *= p;
-            Poly *G_top = poly_compose_xp(G_i, p_j);
+        Poly *H1 = poly_exact_div(G_xp, G_i, final_mod);
+        poly_free(G_xp);
+        if (!H1) continue;
 
-            // Compute G_i(X^{p^{j-1}})
-            poly_int p_j1 = p_j / p;
-            Poly *G_bot = poly_compose_xp(G_i, p_j1);
+        for (int c = 0; c <= H1->degree; c++)
+            H1->coeffs[c] = mod_pos(H1->coeffs[c], final_mod);
+        while (H1->degree > 0 && H1->coeffs[H1->degree] == 0) H1->degree--;
 
-            // Reduce all coefficients mod final_mod
-            for (int c = 0; c <= G_top->degree; c++)
-                G_top->coeffs[c] = mod_pos(G_top->coeffs[c], final_mod);
-            for (int c = 0; c <= G_bot->degree; c++)
-                G_bot->coeffs[c] = mod_pos(G_bot->coeffs[c], final_mod);
+        printf("[V3]   Layer j = 1, factor from G_%d: degree %d\n", i + 1, H1->degree);
+        factor_list_add(result, H1, H1->degree, 1);
 
-            // Exact division: H_i^{(j)} = G_i(X^{p^j}) / G_i(X^{p^{j-1}})
-            Poly *H = poly_exact_div(G_top, G_bot, final_mod);
+        // Higher layers via pure substitution: H_i^{(j)}(X) = H_i^{(1)}(X^{p^{j-1}})
+        poly_int shift = 1;
+        for (int j = 2; j <= k; j++) {
+            shift *= p;
+            Poly *Hj = poly_compose_xp(H1, shift);
+            for (int c = 0; c <= Hj->degree; c++)
+                Hj->coeffs[c] = mod_pos(Hj->coeffs[c], final_mod);
+            while (Hj->degree > 0 && Hj->coeffs[Hj->degree] == 0) Hj->degree--;
 
-            if (H) {
-                // Normalize coefficients
-                for (int c = 0; c <= H->degree; c++)
-                    H->coeffs[c] = mod_pos(H->coeffs[c], final_mod);
-
-                int new_degree = H->degree;
-                while (new_degree > 0 && H->coeffs[new_degree] == 0) new_degree--;
-
-                printf("[V3]     Factor from G_%d: degree %d\n", i + 1, new_degree);
-
-                factor_list_add(result, H, new_degree, j);
-                poly_free(H);
-            }
-
-            poly_free(G_top);
-            poly_free(G_bot);
+            printf("[V3]   Layer j = %d, factor from G_%d: degree %d\n", j, i + 1, Hj->degree);
+            factor_list_add(result, Hj, Hj->degree, j);
+            poly_free(Hj);
         }
+
+        poly_free(H1);
     }
 
     return result;
@@ -416,11 +442,15 @@ int dickson_v3_verify(FactorList *list, poly_int n, poly_int mod) {
         return 0;
     }
 
-    Poly *product = poly_copy(list->factors[0].poly);
-    for (int i = 1; i < list->count; i++) {
-        Poly *temp = poly_mul(product, list->factors[i].poly, mod);
-        poly_free(product);
-        product = temp;
+    Poly *product = poly_create(0);
+    product->coeffs[0] = 1;
+    for (int i = 0; i < list->count; i++) {
+        poly_int mult = list->factors[i].multiplicity > 0 ? list->factors[i].multiplicity : 1;
+        for (poly_int rep = 0; rep < mult; rep++) {
+            Poly *temp = poly_mul(product, list->factors[i].poly, mod);
+            poly_free(product);
+            product = temp;
+        }
     }
 
     // Normalize
