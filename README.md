@@ -25,7 +25,7 @@ The Dickson Engine is built to accelerate cyclotomic factorization over $\mathbb
 
 ## ✨ Features
 
-- **Algebraic Complexity Theorem**: $O(m^3 \log p + e \cdot m^2 \log n + n \cdot m)$ ring operations in the primary regime ($p > m$), and $O(m^3 \log p + e \cdot m^2 \log n + n \cdot m^2)$ in the small-characteristic regime ($p \le m$), where $n$ is the cyclotomic order, $m = \operatorname{ord}_n(p)$ is the maximum coset dimension, $p$ is the prime, and $e$ is the precision depth.
+- **Algebraic Complexity Theorem**: $O(m^3 \log p + e \cdot m^2 \log n + n \cdot m)$ ring operations in the primary regime ($p > m$), and $O(m^3 \log p + e \cdot m^2 \log n + n \cdot m^2)$ in the small-characteristic regime ($p \le m$), where $n$ is the cyclotomic order, $m = \mathrm{ord}_n(p)$ is the maximum coset dimension, $p$ is the prime, and $e$ is the precision depth.
 - **Cofactor-Free Hensel Lifting**: Lifts a single irreducible seed polynomial from $\mathbb{F}_p$ to $\mathbb{Z}_{p^e}$ using a cached polynomial inverse $C(X) = [H(X)]^{-1} \bmod G_1(X)$ computed once over $\mathbb{F}_p$ (equivalently $n^{-1} X G_1'(X) \bmod G_1(X)$), achieving $O(m^2 \log n)$ ring operations per precision layer—completely bypassing multivariable Jacobian matrix inversions and global cofactor updates.
 - **Trace Extraction (Power Sums)**: Reduces complex multi-dimensional roots to a pure 1-dimensional integer trace sequence using Newton-Girard identities and the Dickson LFSR recurrence.
 - **MED Cosets & Sub-Coset Trace Dispatch**: Partitions $\mathbb{Z}_n$ into $p$-cyclotomic cosets (compatible with MED structure) and recovers sub-coset traces from the single lifted seed's trace array via multiplicity scaling $(m/m_s)^{-1} \bmod p^e$ whenever $p \nmid (m/m_s)$.
